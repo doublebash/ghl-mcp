@@ -38,8 +38,10 @@ const oauth = createOAuthServer<WorkerEnv>({
   approvalCodeSecret: (env) => env.MCP_APPROVAL_CODE,
   allowedRedirectHosts: ALLOWED_REDIRECT_HOSTS,
   allowedRedirectSchemes: ALLOWED_REDIRECT_SCHEMES,
-  // 1 hour access tokens; the refresh token lasts 90 days from last use.
+  // The refresh token lasts 90 days from last use.
   refreshTokens: {},
+  // 8 hours rather than the 1 hour default: fewer renewals, so fewer KV writes.
+  accessTokenTtlSeconds: 8 * 60 * 60,
   rateLimiters: {
     approve: createRateLimit<WorkerEnv>({
       binding: (env) => env.RATE_LIMIT_APPROVE,

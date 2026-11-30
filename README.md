@@ -99,10 +99,10 @@ Wrangler prints your worker URL — something like `https://ghl-mcp.<your-accoun
 
 Subsequent requests use the per-client bearer issued during this flow, and logins renew themselves:
 
-- **Access token:** lasts 1 hour.
+- **Access token:** lasts 8 hours.
 - **Refresh token:** lasts 90 days from last use. Each renewal issues a new one and restarts the 90 days.
 
-A client that supports the `refresh_token` grant needs the approval code again only if its login goes unused for 90 days, the approval code changes, or a renewal is refused. A client without renewal support must sign in every hour.
+A client that supports the `refresh_token` grant needs the approval code again only if its login goes unused for 90 days, the approval code changes, or a renewal is refused. A client without renewal support must sign in every 8 hours.
 
 Existing logins (created before version 2.8.0) need one new sign-in to become renewable. Until then they keep working until they expire, up to 30 days from sign-in.
 
@@ -211,7 +211,7 @@ npm run dev                       # wrangler dev
 KV namespace `GHL_OAUTH_KV` holds:
 
 - `code:<authCode>` — one-time OAuth codes (5 min TTL)
-- `bearer:<sha256(token)>` — per-client access token records (1 hour TTL)
+- `bearer:<sha256(token)>` — per-client access token records (8 hour TTL)
 - `refresh:<sha256(token)>` — maps a refresh token to its login (90 day TTL)
 - `refresh_login:<loginId>` — one record per renewable login (90 day TTL, restarted on each renewal)
 
