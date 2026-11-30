@@ -36,7 +36,7 @@ npm install
 
 ### 2. Create a KV namespace
 
-This stores per-client OAuth state (auth codes + hashed bearer tokens). Run:
+This stores per-client OAuth state (auth codes, hashed access and refresh tokens, and login records). Run:
 
 ```bash
 wrangler kv:namespace create GHL_OAUTH_KV
@@ -97,7 +97,16 @@ Wrangler prints your worker URL — something like `https://ghl-mcp.<your-accoun
 4. Paste your `MCP_APPROVAL_CODE` and confirm
 5. You're connected — Claude now has the 38 GHL tools available
 
-The approval-code step happens **once per Claude.ai client**. Subsequent requests use the per-client bearer issued during this flow.
+Subsequent requests use the per-client bearer issued during this flow, and logins renew themselves:
+
+- **Access token:** lasts 1 hour.
+- **Refresh token:** lasts 90 days from last use. Each renewal issues a new one and restarts the 90 days.
+
+A client that supports the `refresh_token` grant needs the approval code again only if its login goes unused for 90 days, the approval code changes, or a renewal is refused. A client without renewal support must sign in every hour.
+
+Existing logins (created before version 2.8.0) need one new sign-in to become renewable. Until then they keep working until they expire, up to 30 days from sign-in.
+
+Changing `MCP_APPROVAL_CODE` stops earlier logins from renewing, but access tokens already issued work until they expire. To cut access immediately, see [Ending a login](https://github.com/doublebash/mcp-toolkit#ending-a-login).
 
 ## Social posting
 
@@ -202,9 +211,11 @@ npm run dev                       # wrangler dev
 KV namespace `GHL_OAUTH_KV` holds:
 
 - `code:<authCode>` — one-time OAuth codes (5 min TTL)
-- `bearer:<sha256(token)>` — per-client bearer records (30 day TTL)
+- `bearer:<sha256(token)>` — per-client access token records (1 hour TTL)
+- `refresh:<sha256(token)>` — maps a refresh token to its login (90 day TTL)
+- `refresh_login:<loginId>` — one record per renewable login (90 day TTL, restarted on each renewal)
 
-Raw bearer tokens are never stored — only their SHA-256 hash. Compromise of the KV namespace does not leak bearer tokens.
+Raw access and refresh tokens are never stored — only their SHA-256 hash. Compromise of the KV namespace does not leak them. Login records (and pending auth codes) also hold a keyed fingerprint of the approval code, which someone who can read KV could use to guess a weak code offline, so use a long random one.
 
 ## Continuous deployment
 
