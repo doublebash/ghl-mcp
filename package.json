@@ -1,6 +1,6 @@
 {
   "name": "ghl-mcp",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "description": "Cloudflare Workers Model Context Protocol server bridging Claude to the GoHighLevel CRM. Hardened, OAuth-compliant, per-client bearer tokens. Built on @bashco/mcp-toolkit.",
   "keywords": [
     "mcp",
@@ -23,8 +23,8 @@
   },
   "dependencies": {
     "@bashco/mcp-toolkit": "^1.3.0",
-    "hono": "^4.12.15",
-    "zod": "^4.3.6"
+    "hono": "^4.13.28",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.5.40",
