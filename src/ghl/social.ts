@@ -16,6 +16,7 @@ import {
 } from "../constants.js";
 import type { GHLApiEnv } from "../env.js";
 import { requireBody } from "./client.js";
+import { withMediaTypes } from "./media.js";
 import { scanPages, type ScanPage } from "./pagination.js";
 import { buildPath } from "./path.js";
 import type { MediaItem, SocialAccount, SocialPost } from "./types.js";
@@ -183,6 +184,11 @@ function normalisePost(raw: unknown): SocialPost | null {
   return { ...rest, id };
 }
 
+/** YouTube and TikTok posts here are always exactly one video. */
+function isVideoOnly(details: Record<string, unknown>): boolean {
+  return "youtubePostDetails" in details || "tiktokPostDetails" in details;
+}
+
 export async function createPost(env: GHLApiEnv, input: CreatePostInput): Promise<SocialPost> {
   await assertAccountsBelongTo(env, input.platform, input.accountIds);
 
@@ -198,7 +204,8 @@ export async function createPost(env: GHLApiEnv, input: CreatePostInput): Promis
       // Required: GHL 422s with "userId must be a string / should not be empty".
       userId: env.GHL_USER_ID,
       ...(input.summary !== undefined ? { summary: input.summary } : {}),
-      ...(input.media !== undefined ? { media: input.media } : {}),
+      ...(input.media !== undefined ? { media: withMediaTypes(input.media, { videoOnly: isVideoOnly(input.details) }) }
+        : {}),
       ...(input.followUpComment !== undefined ? { followUpComment: input.followUpComment } : {}),
       ...input.details,
     },
@@ -414,11 +421,19 @@ async function changePost(
         : before.status === "draft"
           ? { status: "draft" }
           : {};
-  const media =
+  const current: object[] | undefined =
     change.media ??
     (Array.isArray(before.media)
       ? (before.media as Record<string, unknown>[]).map((m) => pickPresent(m, MEDIA_FIELDS))
       : undefined);
+  const media = current && withMediaTypes(current, { videoOnly: isVideoOnly(details) });
+  if (media?.some((m) => m.type === undefined)) {
+    throw ToolError.validation(
+      "GoHighLevel needs the file type of every photo and video, and it could not be told from the link. " +
+        "Nothing was changed. Use update_social_post to send the media again with type set, e.g. image/jpeg.",
+      `media type unknown for post ${postId}`,
+    );
+  }
 
   const reply = await socialFetch<{ success?: boolean } | undefined>(env, {
     method: "PUT",

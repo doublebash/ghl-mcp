@@ -257,7 +257,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Works on draft and scheduled posts; published posts cannot be edited through the API. " +
     "To change WHEN a post goes out, use schedule_social_post — this tool does not touch the " +
     "schedule. Returns the post as read back afterwards; if it carries a warning, tell the person and do not " +
-    "retry blindly. Requires a post ID from list_social_posts.",
+    "retry blindly. If a media link does not end in a file extension such as .jpg or .mp4, set its type. Requires a post ID from list_social_posts.",
 
   delete_social_post:
     "Delete a social post from the GoHighLevel Social Planner. This cannot be undone. " +
