@@ -1,3 +1,4 @@
+import { MEDIA_TYPES } from "../ghl/media.js";
 import { z } from "zod";
 import {
   AUTHORABLE_POST_STATUSES,
@@ -83,6 +84,8 @@ const mediaItem = z.object({
     .regex(/^https:\/\//, "media url must start with https://"),
   caption: limitedString(2200).optional(),
   altText: limitedString(420).optional(),
+  // Only needed when the link does not end in .jpg, .mp4 and so on.
+  type: z.enum(MEDIA_TYPES).optional(),
 });
 
 const mediaList = z.array(mediaItem).min(1).max(MAX_MEDIA_ITEMS);

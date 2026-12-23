@@ -493,6 +493,56 @@ describe("updatePost", () => {
   });
 });
 
+describe("media file types", () => {
+  // Seen live: a draft made without them could not be scheduled.
+  it("labels media that an existing draft has without a type", async () => {
+    const sent = livePost({
+      status: "draft",
+      media: [{ url: "https://example.com/a.JPG?w=1" }, { url: "https://example.com/b.mov" }],
+    });
+    await schedulePost(realEnv, POST_ID, daysFromNow(2));
+    expect((sent().media as { type: string }[]).map((m) => m.type)).toEqual([
+      "image/jpeg",
+      "video/quicktime",
+    ]);
+  });
+
+  it("treats an unlabelled YouTube file as a video", async () => {
+    const sent = livePost({
+      status: "draft",
+      media: [{ url: "https://example.com/watch" }],
+      youtubePostDetails: { title: "T" },
+    });
+    await schedulePost(realEnv, POST_ID, daysFromNow(2));
+    expect(sent().media).toEqual([{ url: "https://example.com/watch", type: "video/mp4" }]);
+  });
+
+  it("asks for the type instead of guessing, and accepts one", async () => {
+    const url = "https://example.com/file";
+    const sent = livePost({ status: "draft", media: [{ url }] });
+    await expect(schedulePost(realEnv, POST_ID, daysFromNow(2))).rejects.toMatchObject({ status: 400 });
+    expect(sent()).toBeUndefined();
+
+    await updatePost(realEnv, POST_ID, { media: [{ url, type: "image/png" }] });
+    expect(sent().media).toEqual([{ url, type: "image/png" }]);
+  });
+
+  it("labels media on new posts", async () => {
+    stub = stubGhl({ [`POST ${POSTS_PATH_FULL}`]: createdBody });
+    await createPost(realEnv, {
+      platform: "facebook",
+      accountIds: [FB_ID],
+      type: "post",
+      status: "draft",
+      media: [{ url: "https://example.com/a.png" }],
+      details: {},
+    });
+    expect((stub.only().body as Record<string, unknown>).media).toEqual([
+      { url: "https://example.com/a.png", type: "image/png" },
+    ]);
+  });
+});
+
 describe("schedulePost", () => {
   it("sets status and scheduleDate together", async () => {
     const sent = livePost({ status: "draft", summary: "hi" });

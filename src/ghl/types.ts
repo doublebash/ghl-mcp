@@ -120,6 +120,8 @@ export interface MediaItem {
   // Harmless on the wire: JSON.stringify omits undefined-valued keys.
   caption?: string | undefined;
   altText?: string | undefined;
+  /** MIME type, for links that do not end in a file extension. */
+  type?: string | undefined;
 }
 
 export interface SocialPost {
