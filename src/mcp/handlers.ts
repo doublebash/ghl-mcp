@@ -78,16 +78,23 @@ function compact<T extends object>(input: T): { [K in keyof T]?: Exclude<T[K], u
 type Handler<N extends ToolName> = (env: GHLApiEnv, args: ToolArgs<N>) => Promise<unknown>;
 
 export const HANDLERS: { [N in ToolName]: Handler<N> } = {
-  search_contacts: async (env, { query, limit, skip }) =>
-    truncateList(
-      await searchContacts(
-        env,
-        query,
-        compact({ limit: limit ?? DEFAULT_CONTACT_SEARCH_LIMIT, skip }),
-      ),
+  search_contacts: async (env, { query, limit, startAfter, startAfterId }) => {
+    const { items, complete, total, next } = await searchContacts(env, query, {
+      limit: limit ?? DEFAULT_CONTACT_SEARCH_LIMIT,
+      ...(startAfter !== undefined && startAfterId !== undefined
+        ? { after: { startAfter, startAfterId } }
+        : {}),
+    });
+    const list = truncateList(
+      items,
       "matching contacts",
-      "Narrow the query, or page through with skip.",
-    ),
+      next !== undefined
+        ? "For the next page, repeat the search with the startAfter and startAfterId in next."
+        : "Narrow the query to see the rest.",
+      { complete, total },
+    );
+    return next !== undefined ? { ...list, next } : list;
+  },
 
   get_contact: (env, { contactId }) => getContact(env, contactId),
 
@@ -117,18 +124,21 @@ export const HANDLERS: { [N in ToolName]: Handler<N> } = {
   complete_task: (env, { contactId, taskId, completed }) =>
     completeTask(env, contactId, taskId, completed ?? true),
 
-  search_tasks: async (env, args) =>
-    truncateList(
-      await searchTasks(
-        env,
-        compact({
-          ...args,
-          assignedTo: args.assignedTo && resolveAssignedTo(env, args.assignedTo),
-        }),
-      ),
+  search_tasks: async (env, args) => {
+    const { items, complete, total } = await searchTasks(
+      env,
+      compact({
+        ...args,
+        assignedTo: args.assignedTo && resolveAssignedTo(env, args.assignedTo),
+      }),
+    );
+    return truncateList(
+      items,
       "matching tasks",
-      "Narrow with completed, assignedTo or a due-date window, or page with skip.",
-    ),
+      "Raise limit, page with skip, or narrow with completed, assignedTo or a due-date window.",
+      { complete, total },
+    );
+  },
 
   list_tasks: (env, { contactId }) => listTasks(env, contactId),
 
@@ -155,18 +165,21 @@ export const HANDLERS: { [N in ToolName]: Handler<N> } = {
 
   delete_note: (env, { contactId, noteId }) => deleteNote(env, contactId, noteId),
 
-  get_opportunities: async (env, args) =>
-    truncateList(
-      await getOpportunities(
-        env,
-        compact({
-          ...args,
-          assignedTo: args.assignedTo && resolveAssignedTo(env, args.assignedTo),
-        }),
-      ),
+  get_opportunities: async (env, args) => {
+    const { items, complete, total } = await getOpportunities(
+      env,
+      compact({
+        ...args,
+        assignedTo: args.assignedTo && resolveAssignedTo(env, args.assignedTo),
+      }),
+    );
+    return truncateList(
+      items,
       "matching opportunities",
       "Filter by pipelineId, stageId, status or a value range to see a complete set.",
-    ),
+      { complete, total },
+    );
+  },
 
   get_opportunity: (env, { opportunityId }) => getOpportunity(env, opportunityId),
 
@@ -278,28 +291,13 @@ export const HANDLERS: { [N in ToolName]: Handler<N> } = {
   schedule_social_post: (env, { postId, scheduleDate }) => schedulePost(env, postId, scheduleDate),
 
   list_social_posts: async (env, args) => {
-    const { posts, total } = await listPosts(env, compact(args));
-    const result = truncateList(
+    const { posts, complete, total } = await listPosts(env, compact(args));
+    return truncateList(
       posts,
       "social posts",
       "Narrow by platform, status, or a fromDate/toDate window.",
+      { complete, total },
     );
-
-    // truncateList derives its total from the array handed to it, but GHL
-    // reports the real match count separately. A page of 50 out of 380 must not
-    // come back claiming 380 was all there was.
-    if (total > result.total) {
-      return {
-        ...result,
-        total,
-        truncated: true,
-        note:
-          `Showing ${result.returned} of ${total} social posts. This is a partial list — ` +
-          "do not describe it as the whole queue. " +
-          "Narrow by platform, status, or a fromDate/toDate window.",
-      };
-    }
-    return result;
   },
 
   get_social_post: (env, { postId }) => getPost(env, postId),

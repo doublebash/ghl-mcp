@@ -25,6 +25,13 @@ function withinWindow(appointments: Appointment[], from: number, to: number): Ap
   });
 }
 
+/** Earliest first; anything undated goes last. */
+function byStart(a: Appointment, b: Appointment): number {
+  const time = (x: Appointment) => Date.parse(x.startTime ?? "") || Infinity;
+  const [ta, tb] = [time(a), time(b)];
+  return ta === tb ? 0 : ta - tb;
+}
+
 export async function getUpcomingAppointments(
   env: GHLApiEnv,
   options: UpcomingOptions,
@@ -38,9 +45,7 @@ export async function getUpcomingAppointments(
       path: buildPath("/contacts/{contactId}/appointments", { contactId: options.contactId }),
     });
     const all = data?.appointments ?? data?.events ?? [];
-    return withinWindow(all, now, end).sort(
-      (a, b) => Date.parse(a.startTime ?? "") - Date.parse(b.startTime ?? ""),
-    );
+    return withinWindow(all, now, end).sort(byStart);
   }
 
   const data = await ghlFetch<{ events?: Appointment[] }>(env, {
@@ -53,7 +58,7 @@ export async function getUpcomingAppointments(
       endTime: String(end),
     },
   });
-  return data?.events ?? [];
+  return [...(data?.events ?? [])].sort(byStart);
 }
 
 export async function addAppointment(

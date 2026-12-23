@@ -1,42 +1,72 @@
-import { OPPORTUNITY_MAX_PAGES, OPPORTUNITY_PAGE_HARD_CAP } from "../constants.js";
-
-export interface PageFetcher<T> {
-  (page: number): Promise<{ items: T[]; hasMore: boolean }>;
+export interface ScanPage<T> {
+  items: T[];
+  /** The upstream's own match count, when it gives one. */
+  total?: number | undefined;
+  /** The upstream says this is the last page. */
+  last?: boolean;
 }
 
-export interface FetchAllPagesOptions {
+export interface ScanResult<T> {
+  items: T[];
+  /** False when we stopped early, so matches may exist that nobody looked at. */
+  complete: boolean;
+  total?: number;
+}
+
+export interface ScanOptions<T> {
+  keyOf: (item: T) => string | undefined;
   /** Stop once this many records are collected. */
-  hardCap?: number;
-  /** Stop after this many upstream requests, whatever the record count. */
-  maxPages?: number;
+  maxItems: number;
+  /** Stop after this many requests: a small page size must not eat the subrequest budget. */
+  maxPages: number;
 }
 
 /**
- * Walk a paginated upstream endpoint until it runs out, we have enough records,
- * or we have spent our request budget.
+ * Walk a paginated endpoint to its end or to our budget, and say which it was.
  *
- * The page cap is not redundant with the record cap. A record cap alone assumes
- * pages are reasonably full — if the upstream returns two records a page, 500
- * records means 250 sequential round-trips, which burns the Worker's subrequest
- * budget and its wall clock on a single tool call.
+ * A short page is not taken as the last one, because an upstream may cap the page
+ * size below what was asked for. Repeated records are dropped, and a page with
+ * nothing new stops the walk: that means the upstream ignored the paging request.
  */
-export async function fetchAllPages<T>(
-  fetcher: PageFetcher<T>,
-  options: FetchAllPagesOptions | number = {},
-): Promise<T[]> {
-  // Numeric form kept so existing callers passing a bare hard cap still work.
-  const opts = typeof options === "number" ? { hardCap: options } : options;
-  const hardCap = opts.hardCap ?? OPPORTUNITY_PAGE_HARD_CAP;
-  const maxPages = opts.maxPages ?? OPPORTUNITY_MAX_PAGES;
+export async function scanPages<T>(
+  fetchPage: (page: number, offset: number) => Promise<ScanPage<T>>,
+  { keyOf, maxItems, maxPages }: ScanOptions<T>,
+): Promise<ScanResult<T>> {
+  const items: T[] = [];
+  const seen = new Set<string>();
+  let total: number | undefined;
+  let offset = 0;
+  let complete = false;
 
-  const all: T[] = [];
-  let page = 1;
-  while (all.length < hardCap && page <= maxPages) {
-    const { items, hasMore } = await fetcher(page);
-    if (items.length === 0) break;
-    all.push(...items);
-    if (!hasMore) break;
-    page += 1;
+  for (let page = 1; page <= maxPages && items.length < maxItems; page += 1) {
+    const result = await fetchPage(page, offset);
+    total = result.total ?? total;
+    offset += result.items.length;
+
+    let added = 0;
+    for (const item of result.items) {
+      const key = keyOf(item);
+      if (key !== undefined && seen.has(key)) continue;
+      if (key !== undefined) seen.add(key);
+      items.push(item);
+      added += 1;
+    }
+
+    if (result.items.length === 0 || result.last === true) {
+      complete = true;
+      break;
+    }
+    if (total !== undefined && items.length >= total) {
+      complete = true;
+      break;
+    }
+    if (added === 0) break;
   }
-  return all.slice(0, hardCap);
+
+  const kept = items.slice(0, maxItems);
+  return {
+    items: kept,
+    complete: complete && kept.length === items.length,
+    ...(total !== undefined ? { total } : {}),
+  };
 }

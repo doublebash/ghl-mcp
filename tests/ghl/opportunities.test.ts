@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { getOpportunities } from "../../src/ghl/opportunities.js";
-import { fetchAllPages } from "../../src/ghl/pagination.js";
+import { scanPages } from "../../src/ghl/pagination.js";
 import { daysFromNow, stubGhl, TEST_ENV } from "../helpers/stubGhl.js";
 
 let stub: ReturnType<typeof stubGhl>;
@@ -27,7 +27,7 @@ describe("pagination", () => {
       },
     });
 
-    const result = await getOpportunities(TEST_ENV);
+    const { items: result } = await getOpportunities(TEST_ENV);
     expect(result.map((o) => o.id)).toEqual(["a", "b", "c", "d"]);
     expect(stub.calls.length).toBe(3);
   });
@@ -38,44 +38,42 @@ describe("pagination", () => {
         Number(call.query.get("page")) === 1 ? page(["a"], true) : page([], true),
     });
 
-    const result = await getOpportunities(TEST_ENV);
+    const { items: result } = await getOpportunities(TEST_ENV);
     expect(result.map((o) => o.id)).toEqual(["a"]);
     expect(stub.calls.length).toBe(2);
   });
 
-  it("honours the hard cap rather than paging forever", async () => {
-    let fetched = 0;
-    const all = await fetchAllPages<{ id: number }>(async () => {
-      fetched += 1;
-      return { items: [{ id: fetched }], hasMore: true };
-    }, 5);
+  const opts = { keyOf: (x: { id: number }) => String(x.id), maxItems: 500, maxPages: 25 };
 
-    expect(all.length).toBe(5);
-    expect(fetched).toBe(5);
+  it("stops at the record cap and admits it is incomplete", async () => {
+    let n = 0;
+    const scan = await scanPages(async () => ({ items: [{ id: (n += 1) }] }), { ...opts, maxItems: 5 });
+    expect(scan.items).toHaveLength(5);
+    expect(scan.complete).toBe(false);
   });
 
-  // A record cap alone assumes pages are reasonably full. With tiny pages it
-  // would allow hundreds of sequential round-trips inside one tool call.
-  it("stops at the page budget even when far short of the record cap", async () => {
-    let requests = 0;
-    const all = await fetchAllPages<{ id: number }>(
-      async () => {
-        requests += 1;
-        return { items: [{ id: requests }], hasMore: true };
-      },
-      { hardCap: 500, maxPages: 25 },
-    );
-
-    expect(requests).toBe(25);
-    expect(all.length).toBe(25);
+  // With tiny pages a record cap alone would allow hundreds of round-trips.
+  it("stops at the page budget and admits it is incomplete", async () => {
+    let n = 0;
+    const scan = await scanPages(async () => ({ items: [{ id: (n += 1) }] }), opts);
+    expect(n).toBe(25);
+    expect(scan.complete).toBe(false);
   });
 
-  it("still accepts a bare numeric hard cap from older callers", async () => {
-    const all = await fetchAllPages<{ id: number }>(
-      async (page) => ({ items: [{ id: page }], hasMore: page < 3 }),
-      10,
-    );
-    expect(all.map((o) => o.id)).toEqual([1, 2, 3]);
+  it("does not loop or double-count when the upstream ignores paging", async () => {
+    let n = 0;
+    const scan = await scanPages(async () => ((n += 1), { items: [{ id: 1 }, { id: 2 }] }), opts);
+    expect(n).toBe(2);
+    expect(scan.items).toHaveLength(2);
+    expect(scan.complete).toBe(false);
+  });
+
+  it("asks for full pages and for open deals unless told otherwise", async () => {
+    stub = stubGhl({ [SEARCH]: page([], false) });
+    await getOpportunities(TEST_ENV);
+    await getOpportunities(TEST_ENV, { status: "all" });
+    expect(stub.calls.map((c) => c.query.get("limit"))).toEqual(["100", "100"]);
+    expect(stub.calls.map((c) => c.query.get("status"))).toEqual(["open", "all"]);
   });
 
   it("passes filters through as GHL's snake_case query parameters", async () => {
@@ -109,14 +107,14 @@ describe("client-side value filters", () => {
 
   it("filters by minValue, treating a missing value as zero", async () => {
     stub = stubGhl({ [SEARCH]: deals });
-    const result = await getOpportunities(TEST_ENV, { minValue: 1000 });
+    const { items: result } = await getOpportunities(TEST_ENV, { minValue: 1000 });
 
     expect(result.map((o) => o.id)).toEqual(["medium", "large"]);
   });
 
   it("filters by a min/max band", async () => {
     stub = stubGhl({ [SEARCH]: deals });
-    const result = await getOpportunities(TEST_ENV, { minValue: 1000, maxValue: 10000 });
+    const { items: result } = await getOpportunities(TEST_ENV, { minValue: 1000, maxValue: 10000 });
 
     expect(result.map((o) => o.id)).toEqual(["medium"]);
   });
@@ -134,7 +132,7 @@ describe("staleDays", () => {
       },
     });
 
-    const result = await getOpportunities(TEST_ENV, { staleDays: 90 });
+    const { items: result } = await getOpportunities(TEST_ENV, { staleDays: 90 });
     expect(result.map((o) => o.id)).toEqual(["quiet"]);
   });
 
@@ -150,7 +148,7 @@ describe("staleDays", () => {
       },
     });
 
-    const result = await getOpportunities(TEST_ENV, { staleDays: 90 });
+    const { items: result } = await getOpportunities(TEST_ENV, { staleDays: 90 });
     expect(result.map((o) => o.id)).toEqual(["by-updated", "by-created"]);
   });
 
@@ -162,7 +160,7 @@ describe("staleDays", () => {
       },
     });
 
-    const result = await getOpportunities(TEST_ENV, { staleDays: 90 });
+    const { items: result } = await getOpportunities(TEST_ENV, { staleDays: 90 });
     expect(result.map((o) => o.id)).toEqual(["quiet"]);
   });
 
@@ -174,6 +172,6 @@ describe("staleDays", () => {
       },
     });
 
-    await expect(getOpportunities(TEST_ENV, { staleDays: 90 })).resolves.toEqual([]);
+    expect((await getOpportunities(TEST_ENV, { staleDays: 90 })).items).toEqual([]);
   });
 });

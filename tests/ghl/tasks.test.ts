@@ -35,7 +35,7 @@ describe("searchTasks request shape", () => {
       dueDateTo: "2026-07-31T00:00:00Z",
     });
 
-    expect(stub.only().body).toEqual({});
+    expect(stub.only().body).toEqual({ limit: 100, skip: 0 });
   });
 });
 
@@ -45,7 +45,7 @@ describe("searchTasks response normalisation", () => {
       [SEARCH_PATH]: { tasks: [{ _id: "abc", title: "Call back" }] },
     });
 
-    const [task] = await searchTasks(TEST_ENV, {});
+    const { items: [task] } = await searchTasks(TEST_ENV, {});
     expect(task?.id).toBe("abc");
   });
 
@@ -54,13 +54,13 @@ describe("searchTasks response normalisation", () => {
       [SEARCH_PATH]: { tasks: [{ id: "real", _id: "shadow" }] },
     });
 
-    const [task] = await searchTasks(TEST_ENV, {});
+    const { items: [task] } = await searchTasks(TEST_ENV, {});
     expect(task?.id).toBe("real");
   });
 
   it("returns an empty array when GHL omits `tasks`", async () => {
     stub = stubGhl({ [SEARCH_PATH]: {} });
-    await expect(searchTasks(TEST_ENV, {})).resolves.toEqual([]);
+    expect((await searchTasks(TEST_ENV, {})).items).toEqual([]);
   });
 });
 
@@ -74,14 +74,14 @@ describe("searchTasks client-side due-date window", () => {
 
   it("returns everything, including undated tasks, when no window is given", async () => {
     stub = stubGhl({ [SEARCH_PATH]: { tasks } });
-    const result = await searchTasks(TEST_ENV, {});
+    const { items: result } = await searchTasks(TEST_ENV, {});
 
     expect(result.map((t) => t.id)).toEqual(["early", "mid", "late", "undated"]);
   });
 
   it("narrows to the window and drops undated tasks", async () => {
     stub = stubGhl({ [SEARCH_PATH]: { tasks } });
-    const result = await searchTasks(TEST_ENV, {
+    const { items: result } = await searchTasks(TEST_ENV, {
       dueDateFrom: "2026-07-10T00:00:00Z",
       dueDateTo: "2026-07-31T00:00:00Z",
     });
@@ -91,7 +91,7 @@ describe("searchTasks client-side due-date window", () => {
 
   it("treats a lone dueDateFrom as an open-ended window", async () => {
     stub = stubGhl({ [SEARCH_PATH]: { tasks } });
-    const result = await searchTasks(TEST_ENV, { dueDateFrom: "2026-07-10T00:00:00Z" });
+    const { items: result } = await searchTasks(TEST_ENV, { dueDateFrom: "2026-07-10T00:00:00Z" });
 
     expect(result.map((t) => t.id)).toEqual(["mid", "late"]);
   });
@@ -100,9 +100,37 @@ describe("searchTasks client-side due-date window", () => {
     stub = stubGhl({
       [SEARCH_PATH]: { tasks: [{ id: "bad", dueDate: "whenever" }, ...tasks] },
     });
-    const result = await searchTasks(TEST_ENV, { dueDateFrom: "2026-01-01T00:00:00Z" });
+    const { items: result } = await searchTasks(TEST_ENV, { dueDateFrom: "2026-01-01T00:00:00Z" });
 
     expect(result.map((t) => t.id)).not.toContain("bad");
+  });
+});
+
+describe("searchTasks completeness", () => {
+  const all = Array.from({ length: 250 }, (_, i) => ({
+    _id: `t${i}`,
+    dueDate: i >= 240 ? "2026-07-15T00:00:00Z" : "2027-01-01T00:00:00Z",
+  }));
+  const paged = {
+    [SEARCH_PATH]: (call: { body: unknown }) => {
+      const { skip = 0, limit = 25 } = call.body as { skip?: number; limit?: number };
+      return { tasks: all.slice(skip, skip + limit) };
+    },
+  };
+
+  it("finds due tasks that sit past the first page", async () => {
+    stub = stubGhl(paged);
+    const result = await searchTasks(TEST_ENV, { dueDateTo: "2026-07-31T00:00:00Z", limit: 4, skip: 8 });
+    expect(result.items.map((t) => t.id)).toEqual(["t248", "t249"]);
+    expect(result).toMatchObject({ complete: true, total: 10 });
+  });
+
+  it("does not claim a full page is everything", async () => {
+    stub = stubGhl(paged);
+    const result = await searchTasks(TEST_ENV, {});
+    expect(result.items).toHaveLength(25);
+    expect(result.complete).toBe(false);
+    expect(result.total).toBeUndefined();
   });
 });
 

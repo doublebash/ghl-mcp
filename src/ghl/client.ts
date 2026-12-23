@@ -1,5 +1,6 @@
 import {
   createUpstreamClient,
+  ToolError,
   type UpstreamClient,
   type UpstreamRequestInit,
 } from "@bashco/mcp-toolkit";
@@ -29,6 +30,23 @@ function clientFor(env: GHLApiEnv): UpstreamClient {
   return client;
 }
 
+/**
+ * The toolkit returns undefined for a success with no JSON body. That is normal after a
+ * write, but on a read it means a maintenance or proxy page, and passing it on would
+ * turn "GHL is having trouble" into "nothing found".
+ */
+export function requireBody<T>(data: T, init: GhlRequestInit): T {
+  const isRead = init.method === "GET" || /\/(search|list)$/.test(init.path);
+  if (isRead && (data === undefined || data === null)) {
+    throw new ToolError({
+      userMessage: "GoHighLevel sent an unreadable reply, so this is not an empty result. Try again shortly.",
+      internalMessage: `no JSON body from ${init.method} ${init.path}`,
+      status: 502,
+    });
+  }
+  return data;
+}
+
 export async function ghlFetch<T = unknown>(env: GHLApiEnv, init: GhlRequestInit): Promise<T> {
-  return clientFor(env).fetch<T>(init);
+  return requireBody(await clientFor(env).fetch<T>(init), init);
 }
