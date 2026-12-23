@@ -350,7 +350,16 @@ const DETAIL_FIELDS = [
   "linkedinPostDetails",
   "tiktokPostDetails",
 ] as const;
-const MEDIA_FIELDS = ["url", "caption", "type", "thumbnail", "defaultThumb", "id"] as const;
+// altText is missing from the spec, but GHL stores it and accepts it on an update.
+const MEDIA_FIELDS = [
+  "url",
+  "caption",
+  "altText",
+  "type",
+  "thumbnail",
+  "defaultThumb",
+  "id",
+] as const;
 
 /** Statuses in which the post has gone out or is going out, so a change could post it again. */
 const LOCKED_STATUSES: ReadonlySet<string> = new Set([
@@ -482,6 +491,19 @@ async function changePost(
   }
   if (change.summary !== undefined && after.summary !== change.summary) {
     problems.push("the caption is not the one that was sent");
+  }
+  if (media !== undefined) {
+    const kept = Array.isArray(after.media) ? (after.media as Record<string, unknown>[]) : [];
+    if (kept.length !== media.length) {
+      problems.push(`the post has ${kept.length} media files, not ${media.length}`);
+    } else {
+      for (const field of ["altText", "caption"] as const) {
+        const sent = media as Record<string, unknown>[];
+        if (sent.some((m, i) => (m[field] || undefined) !== (kept[i]?.[field] || undefined))) {
+          problems.push(`the media ${field} was lost or changed`);
+        }
+      }
+    }
   }
   const detailsAfter = platformDetails(after);
   for (const [field, settings] of Object.entries(details)) {

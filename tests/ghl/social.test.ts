@@ -493,6 +493,37 @@ describe("updatePost", () => {
   });
 });
 
+describe("media alt text", () => {
+  const media = [{ url: "https://example.com/a.jpg", type: "image/jpeg", altText: "A kitchen" }];
+
+  // Seen live: scheduling a photo post silently dropped it.
+  it("survives scheduling", async () => {
+    const sent = livePost({ status: "draft", media });
+    const result = await schedulePost(realEnv, POST_ID, daysFromNow(2));
+    expect(sent().media).toEqual(media);
+    expect(result.warning).toBeUndefined();
+  });
+
+  it("is reported if GHL drops it", async () => {
+    let reads = 0;
+    stub = stubGhl({
+      [`GET ${ONE_POST_PATH}`]: () => ({
+        results: {
+          post: {
+            _id: POST_ID,
+            status: "draft",
+            summary: "new",
+            media: (reads += 1) === 1 ? media : [{ url: media[0]!.url, type: "image/jpeg" }],
+          },
+        },
+      }),
+      [`PUT ${ONE_POST_PATH}`]: GHL_UPDATED,
+    });
+    const result = await updatePost(realEnv, POST_ID, { summary: "new" });
+    expect(result.warning).toContain("altText was lost or changed");
+  });
+});
+
 describe("media file types", () => {
   // Seen live: a draft made without them could not be scheduled.
   it("labels media that an existing draft has without a type", async () => {
