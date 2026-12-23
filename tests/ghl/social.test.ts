@@ -446,7 +446,50 @@ describe("updatePost", () => {
       [`PUT ${ONE_POST_PATH}`]: GHL_UPDATED,
     });
     const result = await updatePost(realEnv, POST_ID, { summary: "new" });
-    expect(result.warning).toContain("youtubePostDetails was lost");
+    expect(result.warning).toContain("youtubePostDetails was lost or changed (title)");
+  });
+
+  it("sends every platform's settings back, without GHL's nulls and empty blocks", async () => {
+    const youtube = { title: "T", privacyLevel: "unlisted", type: "video" };
+    const sent = livePost({
+      status: "draft",
+      youtubePostDetails: { ...youtube, shortenedLinks: null },
+      facebookPostDetails: { type: "post" },
+      instagramPostDetails: {},
+      tiktokPostDetails: { shortenedLinks: null },
+    });
+    const result = await schedulePost(realEnv, POST_ID, daysFromNow(2));
+
+    expect(result.warning).toBeUndefined();
+    expect(sent().youtubePostDetails).toEqual(youtube);
+    expect(sent().facebookPostDetails).toEqual({ type: "post" });
+    expect("instagramPostDetails" in sent()).toBe(false);
+    expect("tiktokPostDetails" in sent()).toBe(false);
+  });
+
+  it("warns when a settings block comes back emptied", async () => {
+    let reads = 0;
+    stub = stubGhl({
+      [`GET ${ONE_POST_PATH}`]: () => ({
+        results: {
+          post: {
+            _id: POST_ID,
+            status: "draft",
+            summary: "new",
+            instagramPostDetails: (reads += 1) === 1 ? { type: "reel" } : {},
+          },
+        },
+      }),
+      [`PUT ${ONE_POST_PATH}`]: GHL_UPDATED,
+    });
+    const result = await updatePost(realEnv, POST_ID, { summary: "new" });
+    expect(result.warning).toContain("instagramPostDetails was lost or changed (type)");
+  });
+
+  it("refuses a deleted post, which GHL still labels scheduled", async () => {
+    const sent = livePost({ status: "scheduled", scheduleDate: daysFromNow(3), deleted: true });
+    await expect(updatePost(realEnv, POST_ID, { summary: "x" })).rejects.toMatchObject({ status: 400 });
+    expect(sent()).toBeUndefined();
   });
 });
 

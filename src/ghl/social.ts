@@ -332,6 +332,15 @@ const CARRIED_FIELDS = [
   "summary",
   "followUpComment",
   "tags",
+] as const;
+// GHL drops these when an update leaves them out (seen live: scheduling a draft lost
+// facebookPostDetails). They hold things like a YouTube title and privacy. Only TikTok's
+// is in the update spec; if GHL ever refuses the others the change fails and nothing is lost.
+const DETAIL_FIELDS = [
+  "facebookPostDetails",
+  "instagramPostDetails",
+  "youtubePostDetails",
+  "linkedinPostDetails",
   "tiktokPostDetails",
 ] as const;
 const MEDIA_FIELDS = ["url", "caption", "type", "thumbnail", "defaultThumb", "id"] as const;
@@ -353,6 +362,19 @@ function pickPresent(
   );
 }
 
+/** A post's platform settings, without the nulls and empty blocks GHL adds when read. */
+function platformDetails(post: SocialPost): Record<string, Record<string, unknown>> {
+  return Object.fromEntries(
+    DETAIL_FIELDS.flatMap((field) => {
+      const block = post[field];
+      if (typeof block !== "object" || block === null) return [];
+      const settings = block as Record<string, unknown>;
+      const present = pickPresent(settings, Object.keys(settings));
+      return Object.keys(present).length === 0 ? [] : [[field, present]];
+    }),
+  );
+}
+
 export type ChangedPost = SocialPost & { warning?: string };
 
 /**
@@ -367,12 +389,21 @@ async function changePost(
   change: { summary?: string; media?: MediaItem[]; scheduleDate?: string },
 ): Promise<ChangedPost> {
   const before = await getPost(env, postId);
+  // A deleted post stays readable and keeps its old status, so check the flag itself.
+  if (before.deleted === true) {
+    throw ToolError.validation(
+      "this post has been deleted, so it can no longer be changed or scheduled",
+      `refused change to ${postId}: deleted`,
+    );
+  }
   if (before.status !== undefined && LOCKED_STATUSES.has(before.status)) {
     throw ToolError.validation(
       `this post is ${before.status.replace("_", " ")}, so it can no longer be changed or scheduled`,
       `refused change to ${postId}: status ${before.status}`,
     );
   }
+
+  const details = platformDetails(before);
 
   // Restate when it goes out, so an edit can neither move nor unschedule it.
   const timing =
@@ -395,6 +426,7 @@ async function changePost(
     body: {
       type: "post",
       ...pickPresent(before, CARRIED_FIELDS),
+      ...details,
       userId: env.GHL_USER_ID,
       ...(change.summary !== undefined ? { summary: change.summary } : {}),
       ...(media !== undefined ? { media } : {}),
@@ -436,8 +468,12 @@ async function changePost(
   if (change.summary !== undefined && after.summary !== change.summary) {
     problems.push("the caption is not the one that was sent");
   }
-  for (const key of Object.keys(before)) {
-    if (key.endsWith("PostDetails") && before[key] && !after[key]) problems.push(`${key} was lost`);
+  const detailsAfter = platformDetails(after);
+  for (const [field, settings] of Object.entries(details)) {
+    const lost = Object.keys(settings).filter(
+      (k) => JSON.stringify(detailsAfter[field]?.[k]) !== JSON.stringify(settings[k]),
+    );
+    if (lost.length > 0) problems.push(`${field} was lost or changed (${lost.join(", ")})`);
   }
   return problems.length === 0
     ? after
