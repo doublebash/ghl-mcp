@@ -124,8 +124,8 @@ describe("date validation", () => {
     }
   });
 
-  it("accepts ISO 8601 with an offset, with Z, and a bare date", () => {
-    for (const value of ["2026-08-01T09:00:00+12:00", "2026-08-01T09:00:00Z", "2026-08-01"]) {
+  it("accepts ISO 8601 with an offset, and with Z", () => {
+    for (const value of ["2026-08-01T09:00:00+12:00", "2026-08-01T09:00:00Z"]) {
       expect(toolSchemas.search_tasks.safeParse({ dueDateFrom: value }).success).toBe(true);
     }
   });
@@ -358,5 +358,31 @@ describe("get_social_stats schema", () => {
 
   it("rejects a platform GHL statistics does not report", () => {
     expect(toolSchemas.get_social_stats.safeParse({ platforms: ["twitter"] }).success).toBe(false);
+  });
+});
+
+describe("times need a timezone", () => {
+  const due = (dueDate: string) =>
+    toolSchemas.add_task.safeParse({ contactId: "c1", title: "x", dueDate }).success;
+
+  it("rejects times GHL and this server would read differently", () => {
+    for (const v of ["2027-01-05T09:00:00", "2027-01-05", "1", "2027-02-30T09:00:00Z"]) {
+      expect(due(v), v).toBe(false);
+    }
+  });
+
+  it("accepts an offset or Z", () => {
+    for (const v of ["2027-01-05T09:00+13:00", "2027-01-05T09:00:00Z", "2027-01-05T09:00:00.000Z"]) {
+      expect(due(v), v).toBe(true);
+    }
+  });
+});
+
+describe("updates need a change", () => {
+  it("rejects a call that names a record and nothing else", () => {
+    expect(toolSchemas.update_contact.safeParse({ contactId: "c1" }).success).toBe(false);
+    expect(toolSchemas.update_task.safeParse({ contactId: "c1", taskId: "t1" }).success).toBe(false);
+    expect(toolSchemas.update_opportunity.safeParse({ opportunityId: "o1" }).success).toBe(false);
+    expect(toolSchemas.update_contact.safeParse({ contactId: "c1", tags: [] }).success).toBe(true);
   });
 });

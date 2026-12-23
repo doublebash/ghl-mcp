@@ -1,6 +1,6 @@
 export const SERVER_NAME = "ghl-mcp";
 // Keep in lockstep with package.json — tests/mcp/schemas.test.ts asserts they match.
-export const SERVER_VERSION = "2.9.0";
+export const SERVER_VERSION = "2.10.0";
 
 export const GHL_BASE_URL = "https://services.leadconnectorhq.com";
 export const GHL_API_VERSION = "2021-07-28";
@@ -39,12 +39,14 @@ export const ALLOWED_REDIRECT_HOSTS = new Set<string>([
 
 export const ALLOWED_REDIRECT_SCHEMES = new Set<string>(["https:", "http:"]);
 
-export const OPPORTUNITY_PAGE_HARD_CAP = 500;
+// How far a tool will page through GHL when a filter has to be applied here, and
+// how many sequential requests that may take. Past this the result says it is partial.
+export const SCAN_MAX_ITEMS = 2000;
+export const SCAN_MAX_PAGES = 20;
+export const GHL_MAX_PAGE_SIZE = 100;
 
-// Independent of the record cap: bounds how many sequential upstream requests a
-// single tool call may issue. Without it, a small page size could turn one call
-// into hundreds of round-trips against Workers' subrequest budget.
-export const OPPORTUNITY_MAX_PAGES = 25;
+// What GHL returns from a task search that names no limit.
+export const GHL_DEFAULT_TASK_LIMIT = 25;
 
 export const DEFAULT_CONTACT_SEARCH_LIMIT = 25;
 export const MIN_CONTACT_SEARCH_LIMIT = 1;

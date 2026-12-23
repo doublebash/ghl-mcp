@@ -22,17 +22,29 @@ import { STATS_PLATFORMS } from "../ghl/statistics.js";
 
 const ghlId = z.string().regex(GHL_ID_PATTERN, "must match GHL ID format");
 
-// Must actually be a date, not merely a short string. Without the refine, input
-// like "next Tuesday" reached Date.parse downstream, became NaN, and silently
-// filtered every result away — an empty list reads as "nothing found" rather
-// than "that isn't a date".
+/** Date.parse rolls the 30th of February over into March; this does not. */
+function isCalendarDay(day: string): boolean {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().startsWith(day);
+}
+
+// A date AND time WITH an offset. A time without one is read as UTC here and as the
+// location's own time by GHL, which in New Zealand is a 12 or 13 hour difference. The
+// pattern reaches the published JSON Schema; the refinement catches the 31st of June.
 const isoDateTime = z
   .string()
-  .min(1)
   .max(64)
-  .refine((v) => Number.isFinite(Date.parse(v)), {
-    message: "must be an ISO 8601 date-time, e.g. 2026-08-01T09:00:00+12:00",
+  .regex(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/,
+    "must be an ISO 8601 date-time with a timezone offset, e.g. 2026-08-01T09:00:00+12:00",
+  )
+  .refine((v) => Number.isFinite(Date.parse(v)) && isCalendarDay(v.slice(0, 10)), {
+    message: "is not a real date and time",
   });
+
+const NOTHING_TO_UPDATE = { message: "provide at least one field to change" };
+const hasChange = (v: Record<string, unknown>, ids: readonly string[]) =>
+  Object.entries(v).some(([k, value]) => value !== undefined && !ids.includes(k));
 
 const monetaryValue = z.number().finite().min(0).max(1_000_000_000);
 const limitedString = (max: number) => z.string().min(1).max(max);
@@ -80,7 +92,9 @@ const authorableStatus = z.enum(AUTHORABLE_POST_STATUSES);
 const followUpComment = limitedString(2200);
 
 export const toolSchemas = {
-  search_contacts: z.object({
+  // Strict so that an old `skip` argument fails loudly instead of being dropped,
+  // which would return the first page again.
+  search_contacts: z.strictObject({
     query: limitedString(256),
     limit: z
       .number()
@@ -88,13 +102,16 @@ export const toolSchemas = {
       .min(MIN_CONTACT_SEARCH_LIMIT)
       .max(MAX_CONTACT_SEARCH_LIMIT)
       .optional(),
-    skip: z.number().int().min(0).max(10_000).optional(),
+    startAfter: z.number().optional(),
+    startAfterId: ghlId.optional(),
+  }).refine((v) => (v.startAfter === undefined) === (v.startAfterId === undefined), {
+    message: "give both startAfter and startAfterId, as returned in next",
   }),
 
   get_opportunities: z.object({
     pipelineId: ghlId.optional(),
     stageId: ghlId.optional(),
-    status: opportunityStatus.optional(),
+    status: z.enum([...OPPORTUNITY_STATUSES, "all"]).optional(),
     assignedTo: limitedString(128).optional(),
     minValue: monetaryValue.optional(),
     maxValue: monetaryValue.optional(),
@@ -122,7 +139,7 @@ export const toolSchemas = {
     status: opportunityStatus.optional(),
     monetaryValue: monetaryValue.optional(),
     assignedTo: limitedString(128).optional(),
-  }),
+  }).refine((v) => hasChange(v, ["opportunityId"]), NOTHING_TO_UPDATE),
 
   list_workflows: z.object({}),
 
@@ -221,7 +238,7 @@ export const toolSchemas = {
     body: limitedString(8192).optional(),
     dueDate: isoDateTime.optional(),
     assignedTo: limitedString(128).optional(),
-  }),
+  }).refine((v) => hasChange(v, ["contactId", "taskId"]), NOTHING_TO_UPDATE),
 
   delete_task: z.object({
     contactId: ghlId,
@@ -259,7 +276,7 @@ export const toolSchemas = {
     tags: tagList.optional(),
     assignedTo: limitedString(128).optional(),
     customFields: customFieldList.optional(),
-  }),
+  }).refine((v) => hasChange(v, ["contactId"]), NOTHING_TO_UPDATE),
 
   create_contact: z.object({
     firstName: limitedString(128).optional(),

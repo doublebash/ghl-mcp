@@ -6,6 +6,8 @@ import {
 import { ToolError } from "@bashco/mcp-toolkit";
 import {
   GHL_BASE_URL,
+  SCAN_MAX_ITEMS,
+  SCAN_MAX_PAGES,
   SOCIAL_API_VERSION,
   SOCIAL_PLATFORMS,
   SOCIAL_POST_LIST_LIMIT,
@@ -13,6 +15,8 @@ import {
   type SocialPlatform,
 } from "../constants.js";
 import type { GHLApiEnv } from "../env.js";
+import { requireBody } from "./client.js";
+import { scanPages, type ScanPage } from "./pagination.js";
 import { buildPath } from "./path.js";
 import type { MediaItem, SocialAccount, SocialPost } from "./types.js";
 
@@ -54,7 +58,7 @@ export async function socialFetch<T = unknown>(
   env: GHLApiEnv,
   init: UpstreamRequestInit,
 ): Promise<T> {
-  return socialClientFor(env).fetch<T>(init);
+  return requireBody(await socialClientFor(env).fetch<T>(init), init);
 }
 
 interface RawAccount {
@@ -226,8 +230,10 @@ export interface ListPostFilters {
 
 export interface ListPostsResult {
   posts: SocialPost[];
-  /** GHL's own match count, which is not the same as posts.length. */
-  total: number;
+  /** False when matching posts may exist that were not looked at. */
+  complete: boolean;
+  /** How many posts match, when known. */
+  total?: number;
 }
 
 /**
@@ -248,6 +254,37 @@ export async function listPosts(
   env: GHLApiEnv,
   filters: ListPostFilters,
 ): Promise<ListPostsResult> {
+  const limit = filters.limit ?? SOCIAL_POST_LIST_LIMIT;
+
+  if (filters.platform === undefined) {
+    const { items, total } = await fetchPostPage(env, filters, 0, limit);
+    const complete = total !== undefined ? items.length >= total : items.length < limit;
+    return { posts: items, complete, ...(total !== undefined ? { total } : {}) };
+  }
+
+  // Posts carry account ids, not platform names, and the endpoint will not
+  // filter by account — so resolve the platform's accounts and match here, across
+  // every page: matching one page alone would miss anything further down the queue.
+  const accounts = await listSocialAccounts(env);
+  const ids = new Set(accounts.filter((a) => a.platform === filters.platform).map((a) => a.id));
+  const scan = await scanPages<SocialPost>(
+    (_page, offset) => fetchPostPage(env, filters, offset, SOCIAL_POST_LIST_LIMIT),
+    { keyOf: (p) => p.id, maxItems: SCAN_MAX_ITEMS, maxPages: SCAN_MAX_PAGES },
+  );
+  const matches = scan.items.filter((p) => (p.accountIds ?? []).some((id) => ids.has(id)));
+  return {
+    posts: matches.slice(0, limit),
+    complete: scan.complete && matches.length <= limit,
+    ...(scan.complete ? { total: matches.length } : {}),
+  };
+}
+
+async function fetchPostPage(
+  env: GHLApiEnv,
+  filters: ListPostFilters,
+  skip: number,
+  limit: number,
+): Promise<ScanPage<SocialPost>> {
   const data = await socialFetch<{
     results?: { posts?: unknown[]; count?: number };
     posts?: unknown[];
@@ -257,8 +294,8 @@ export async function listPosts(
       locationId: env.GHL_LOCATION_ID,
     }),
     body: {
-      skip: "0",
-      limit: String(filters.limit ?? SOCIAL_POST_LIST_LIMIT),
+      skip: String(skip),
+      limit: String(limit),
       ...(filters.status !== undefined ? { type: filters.status } : {}),
       ...(filters.fromDate !== undefined ? { fromDate: filters.fromDate } : {}),
       ...(filters.toDate !== undefined ? { toDate: filters.toDate } : {}),
@@ -272,17 +309,8 @@ export async function listPosts(
     if (post !== null) posts.push(post);
   }
 
-  const total = typeof data?.results?.count === "number" ? data.results.count : posts.length;
-
-  if (filters.platform === undefined) return { posts, total };
-
-  // Posts carry account ids, not platform names, and the endpoint will not
-  // filter by account — so resolve the platform's accounts and match here.
-  // Once filtered, GHL's count no longer describes this result.
-  const accounts = await listSocialAccounts(env);
-  const ids = new Set(accounts.filter((a) => a.platform === filters.platform).map((a) => a.id));
-  const filtered = posts.filter((p) => (p.accountIds ?? []).some((id) => ids.has(id)));
-  return { posts: filtered, total: filtered.length };
+  const count = data?.results?.count;
+  return { items: posts, total: typeof count === "number" ? count : undefined };
 }
 
 export async function getPost(env: GHLApiEnv, postId: string): Promise<SocialPost> {
@@ -296,44 +324,144 @@ export async function getPost(env: GHLApiEnv, postId: string): Promise<SocialPos
   return post;
 }
 
+// What a post keeps when it is changed. GHL's update spec requires `type` and does not
+// say whether omitted fields survive, so they are sent back as they were.
+const CARRIED_FIELDS = [
+  "type",
+  "accountIds",
+  "summary",
+  "followUpComment",
+  "tags",
+  "tiktokPostDetails",
+] as const;
+const MEDIA_FIELDS = ["url", "caption", "type", "thumbnail", "defaultThumb", "id"] as const;
+
+/** Statuses in which the post has gone out or is going out, so a change could post it again. */
+const LOCKED_STATUSES: ReadonlySet<string> = new Set([
+  "published",
+  "in_progress",
+  "notification_sent",
+  "deleted",
+]);
+
+function pickPresent(
+  source: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, unknown> {
+  return Object.fromEntries(
+    keys.flatMap((k) => (source[k] === undefined || source[k] === null ? [] : [[k, source[k]]])),
+  );
+}
+
+export type ChangedPost = SocialPost & { warning?: string };
+
 /**
- * Content edits only. Rescheduling belongs to schedulePost, so the two never
- * contend over the same fields and an edit cannot move a post's publish time
- * as a side effect.
+ * Read, change, read back.
+ *
+ * GHL answers an update with { success, statusCode, message } and no post. Expecting
+ * one made every successful change report "not found", inviting a duplicate.
  */
+async function changePost(
+  env: GHLApiEnv,
+  postId: string,
+  change: { summary?: string; media?: MediaItem[]; scheduleDate?: string },
+): Promise<ChangedPost> {
+  const before = await getPost(env, postId);
+  if (before.status !== undefined && LOCKED_STATUSES.has(before.status)) {
+    throw ToolError.validation(
+      `this post is ${before.status.replace("_", " ")}, so it can no longer be changed or scheduled`,
+      `refused change to ${postId}: status ${before.status}`,
+    );
+  }
+
+  // Restate when it goes out, so an edit can neither move nor unschedule it.
+  const timing =
+    change.scheduleDate !== undefined
+      ? { status: "scheduled", scheduleDate: change.scheduleDate }
+      : before.status === "scheduled" && before.scheduleDate
+        ? { status: "scheduled", scheduleDate: before.scheduleDate }
+        : before.status === "draft"
+          ? { status: "draft" }
+          : {};
+  const media =
+    change.media ??
+    (Array.isArray(before.media)
+      ? (before.media as Record<string, unknown>[]).map((m) => pickPresent(m, MEDIA_FIELDS))
+      : undefined);
+
+  const reply = await socialFetch<{ success?: boolean } | undefined>(env, {
+    method: "PUT",
+    path: buildPath(POST_TEMPLATE, { locationId: env.GHL_LOCATION_ID, postId }),
+    body: {
+      type: "post",
+      ...pickPresent(before, CARRIED_FIELDS),
+      userId: env.GHL_USER_ID,
+      ...(change.summary !== undefined ? { summary: change.summary } : {}),
+      ...(media !== undefined ? { media } : {}),
+      ...timing,
+    },
+  });
+  if (reply?.success === false) {
+    throw new ToolError({
+      userMessage: "GoHighLevel refused the change to this post",
+      internalMessage: `update of ${postId} answered success: false`,
+      status: 502,
+    });
+  }
+
+  let after: SocialPost;
+  try {
+    after = await getPost(env, postId);
+  } catch {
+    // The change went through; only the check failed. An error here would invite a retry.
+    return {
+      id: postId,
+      warning:
+        "GoHighLevel accepted the change, but the post could not be read back to confirm it. " +
+        "Check with get_social_post before trying again.",
+    };
+  }
+
+  const problems: string[] = [];
+  if (change.scheduleDate !== undefined) {
+    if (after.status !== "scheduled") {
+      problems.push(`the post is ${after.status ?? "in an unknown state"}, not scheduled`);
+    } else if (
+      after.scheduleDate !== undefined &&
+      Date.parse(after.scheduleDate) !== Date.parse(change.scheduleDate)
+    ) {
+      problems.push(`the scheduled time is ${after.scheduleDate}`);
+    }
+  }
+  if (change.summary !== undefined && after.summary !== change.summary) {
+    problems.push("the caption is not the one that was sent");
+  }
+  for (const key of Object.keys(before)) {
+    if (key.endsWith("PostDetails") && before[key] && !after[key]) problems.push(`${key} was lost`);
+  }
+  return problems.length === 0
+    ? after
+    : {
+        ...after,
+        warning: `GoHighLevel accepted the change, but ${problems.join("; ")}. Check it in the Social Planner.`,
+      };
+}
+
+/** Content edits only. Moving a post to another time belongs to schedulePost. */
 export async function updatePost(
   env: GHLApiEnv,
   postId: string,
   patch: { summary?: string; media?: MediaItem[] },
-): Promise<SocialPost> {
-  const data = await socialFetch<{ results?: { post?: unknown } }>(env, {
-    method: "PUT",
-    path: buildPath(POST_TEMPLATE, { locationId: env.GHL_LOCATION_ID, postId }),
-    body: {
-      ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
-      ...(patch.media !== undefined ? { media: patch.media } : {}),
-    },
-  });
-
-  const post = normalisePost(data?.results?.post);
-  if (post === null) throw ToolError.notFound("social post", postId);
-  return post;
+): Promise<ChangedPost> {
+  return changePost(env, postId, patch);
 }
 
 export async function schedulePost(
   env: GHLApiEnv,
   postId: string,
   scheduleDate: string,
-): Promise<SocialPost> {
-  const data = await socialFetch<{ results?: { post?: unknown } }>(env, {
-    method: "PUT",
-    path: buildPath(POST_TEMPLATE, { locationId: env.GHL_LOCATION_ID, postId }),
-    body: { status: "scheduled", scheduleDate },
-  });
-
-  const post = normalisePost(data?.results?.post);
-  if (post === null) throw ToolError.notFound("social post", postId);
-  return post;
+): Promise<ChangedPost> {
+  return changePost(env, postId, { scheduleDate });
 }
 
 export async function deletePost(

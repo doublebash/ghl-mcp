@@ -150,13 +150,49 @@ describe("list results declare their own completeness", () => {
     expect(stub.only().query.get("limit")).toBe("25");
   });
 
-  it("search_contacts forwards an explicit limit and skip to GHL", async () => {
-    stub = stubGhl({ "/contacts/": { contacts: [] } });
-    await dispatchToolCall(TEST_ENV, "search_contacts", { query: "sam", limit: 50, skip: 100 });
+  it("search_contacts says when a page is not everything, and how to get the next", async () => {
+    stub = stubGhl({
+      "/contacts/": { contacts: [{ id: "c1", startAfter: [1770357815966, "c1"] }], meta: { total: 300 } },
+    });
+    const first = (await dispatchToolCall(TEST_ENV, "search_contacts", { query: "a", limit: 1 })) as {
+      next: Record<string, unknown>;
+    };
+    expect(first).toMatchObject({ total: 300, truncated: true });
+    expect(first.next).toEqual({ startAfter: 1770357815966, startAfterId: "c1" });
 
-    const call = stub.only();
-    expect(call.query.get("limit")).toBe("50");
-    expect(call.query.get("skip")).toBe("100");
+    await dispatchToolCall(TEST_ENV, "search_contacts", { query: "a", limit: 1, ...first.next });
+    expect(stub.calls[1]!.query.get("startAfter")).toBe("1770357815966");
+    expect(stub.calls[1]!.query.get("startAfterId")).toBe("c1");
+  });
+
+  it("search_contacts gives no total when GHL gives none for a full page", async () => {
+    stub = stubGhl({ "/contacts/": { contacts: [{ id: "c1" }] } });
+    expect(await dispatchToolCall(TEST_ENV, "search_contacts", { query: "a", limit: 1 })).toMatchObject({
+      total: null,
+      truncated: true,
+    });
+  });
+
+  it("search_contacts refuses skip, which GHL rejects", async () => {
+    stub = stubGhl({});
+    await expect(
+      dispatchToolCall(TEST_ENV, "search_contacts", { query: "a", skip: 25 }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it("get_opportunities never reports none when it stopped early", async () => {
+    let n = 0;
+    stub = stubGhl({
+      "/opportunities/search": () => ({
+        opportunities: Array.from({ length: 100 }, () => ({ id: `o${(n += 1)}`, monetaryValue: 1 })),
+        meta: { total: 5000, nextPageUrl: "x" },
+      }),
+    });
+    const result = await dispatchToolCall(TEST_ENV, "get_opportunities", { minValue: 50_000 });
+    expect(result).toMatchObject({ returned: 0, total: null, truncated: true });
+    expect(stub.calls).toHaveLength(20);
+
+    expect(await dispatchToolCall(TEST_ENV, "get_opportunities", {})).toMatchObject({ total: 5000 });
   });
 
   it("get_opportunities trims a large pipeline and says so", async () => {
@@ -193,8 +229,19 @@ describe("list results declare their own completeness", () => {
 });
 
 describe("upstream failures surface as safe errors", () => {
+  it.each([
+    ["search_contacts", { query: "a" }, "/contacts/"],
+    ["search_tasks", {}, "/locations/loc123/tasks/search"],
+    ["list_social_posts", {}, "/social-media-posting/loc123/posts/list"],
+  ])("%s does not turn a maintenance page into an empty result", async (tool, args, path) => {
+    stub = stubGhl({
+      [path]: new Response("<html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    });
+    await expect(dispatchToolCall(TEST_ENV, tool, args)).rejects.toMatchObject({ status: 502 });
+  });
+
   it("get_contact reports not-found without echoing the GHL body", async () => {
-    stub = stubGhl({ "/contacts/missing": () => new Response("{}", { status: 200 }) });
+    stub = stubGhl({ "/contacts/missing": {} });
 
     await expect(
       dispatchToolCall(TEST_ENV, "get_contact", { contactId: "missing" }),
@@ -338,26 +385,21 @@ describe("social lifecycle tools", () => {
     expect(result.truncated).toBe(false);
   });
 
-  it("schedules by sending status and scheduleDate together", async () => {
-    stub = stubGhl({ [`PUT ${ONE}`]: { results: { post: { _id: POST_ID, status: "scheduled" } } } });
+  it("schedules and edits through the read, change, read-back path", async () => {
+    let post: Record<string, unknown> = { _id: POST_ID, type: "post", status: "draft", summary: "old" };
+    stub = stubGhl({
+      [`GET ${ONE}`]: () => ({ results: { post } }),
+      [`PUT ${ONE}`]: (call) => {
+        post = { ...post, ...(call.body as Record<string, unknown>) };
+        return { success: true, statusCode: 200, message: "Updated Post" };
+      },
+    });
     const when = daysFromNow(3);
-
     await dispatchToolCall(TEST_ENV, "schedule_social_post", { postId: POST_ID, scheduleDate: when });
+    const edited = await dispatchToolCall(TEST_ENV, "update_social_post", { postId: POST_ID, summary: "new" });
 
-    const body = stub.only().body as Record<string, unknown>;
-    expect(body.status).toBe("scheduled");
-    expect(body.scheduleDate).toBe(when);
-  });
-
-  it("editing a post cannot move when it goes out", async () => {
-    stub = stubGhl({ [`PUT ${ONE}`]: { results: { post: { _id: POST_ID, summary: "new" } } } });
-
-    await dispatchToolCall(TEST_ENV, "update_social_post", { postId: POST_ID, summary: "new" });
-
-    const body = stub.only().body as Record<string, unknown>;
-    expect(body.summary).toBe("new");
-    expect("scheduleDate" in body).toBe(false);
-    expect("status" in body).toBe(false);
+    // The edit changed the caption and left the time alone.
+    expect(edited).toMatchObject({ summary: "new", status: "scheduled", scheduleDate: when });
   });
 
   it("refuses a past schedule date before any upstream call", async () => {

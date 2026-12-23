@@ -1,3 +1,4 @@
+import { ToolError } from "@bashco/mcp-toolkit";
 import { MAX_MERGED_CONVERSATIONS } from "../constants.js";
 import type { GHLApiEnv } from "../env.js";
 import { ghlFetch } from "./client.js";
@@ -14,7 +15,37 @@ export interface ConversationHistory {
   conversationCount: number;
   /** True when the contact has more threads than were merged into `messages`. */
   truncated: boolean;
+  /** True when these threads hold older messages that were not returned. */
+  moreMessages: boolean;
   messages: Message[];
+}
+
+interface MessagePage {
+  messages?: Message[];
+  nextPage?: boolean;
+}
+
+/**
+ * GHL's spec shows { messages: [...] }, while the live API nests that whole object
+ * one level deeper: { messages: { messages: [...], nextPage } }. Accept both.
+ */
+function readMessagePage(data: { messages?: Message[] | MessagePage; nextPage?: boolean }): {
+  messages: Message[];
+  more: boolean;
+} {
+  const inner = data.messages;
+  const page: MessagePage =
+    inner !== undefined && inner !== null && !Array.isArray(inner)
+      ? inner
+      : { messages: inner ?? [], nextPage: data.nextPage ?? false };
+  if (page.messages !== undefined && !Array.isArray(page.messages)) {
+    throw new ToolError({
+      userMessage: "GoHighLevel sent the messages in an unexpected format, so they could not be read",
+      internalMessage: "conversation messages: neither an array nor { messages: [] }",
+      status: 502,
+    });
+  }
+  return { messages: page.messages ?? [], more: page.nextPage === true };
 }
 
 interface ConversationRef {
@@ -62,6 +93,7 @@ export async function getConversationHistory(
       conversationIds: [],
       conversationCount: 0,
       truncated: false,
+      moreMessages: false,
       messages: [],
     };
   }
@@ -73,20 +105,24 @@ export async function getConversationHistory(
   // together so extra threads cost latency once rather than once each.
   const pages = await Promise.all(
     selected.map(async (c) => {
-      const msgs = await ghlFetch<{ messages?: Message[] }>(env, {
+      const data = await ghlFetch<Parameters<typeof readMessagePage>[0]>(env, {
         method: "GET",
         path: buildPath("/conversations/{conversationId}/messages", { conversationId: c.id }),
         query: { limit },
       });
       // Tag each message so a merged transcript still shows which thread it came from.
-      return (msgs?.messages ?? []).map((m) => ({ ...m, conversationId: c.id }));
+      const page = readMessagePage(data);
+      return {
+        more: page.more,
+        messages: page.messages.map((m) => ({ ...m, conversationId: c.id })),
+      };
     }),
   );
 
-  const messages = pages
-    .flat()
-    .sort((a, b) => messageTime(b) - messageTime(a))
-    .slice(0, limit);
+  const merged = pages
+    .flatMap((p) => p.messages)
+    .sort((a, b) => messageTime(b) - messageTime(a));
+  const messages = merged.slice(0, limit);
 
   const firstId = selected[0]?.id;
   return {
@@ -95,6 +131,7 @@ export async function getConversationHistory(
     conversationIds: selected.map((c) => c.id),
     conversationCount: ordered.length,
     truncated: ordered.length > selected.length,
+    moreMessages: merged.length > messages.length || pages.some((p) => p.more),
     messages,
   };
 }

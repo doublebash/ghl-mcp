@@ -5,7 +5,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Search for contacts in GoHighLevel by name, email, phone number, or company name. " +
     "Use this first when you need to find a specific person before reading or updating their record. " +
     "Returns { items, returned, total, truncated } — items holds the matching contacts with their IDs, " +
-    "names, emails, phone numbers, company and tags. limit defaults to 25 (max 100); use skip to page. " +
+    "names, emails, phone numbers, company and tags. limit defaults to 25 (max 100). When there are more, " +
+    "next holds startAfter and startAfterId: repeat the same search with both to get the following page. " +
     "If truncated is true the list is partial — read the note and narrow the query rather than treating it as complete.",
 
   get_opportunities:
@@ -13,8 +14,9 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Supports filtering by pipeline, stage, status (open/won/lost/abandoned), assigned user (a GHL user ID or 'me'), " +
     "value range, and stale deals (staleDays: no activity in X days — deals with no activity date at all are excluded). " +
     "Use this for pipeline reviews, finding stalled deals, or identifying high-value opportunities that need attention. " +
-    "All filters are optional — omit them to get all open opportunities. " +
-    "Returns { items, returned, total, truncated }: at most 100 deals in items, drawn from at most 500 fetched. " +
+    "All filters are optional. Without status you get open deals only; pass status: 'all' for every status. " +
+    "Returns { items, returned, total, truncated }: at most 100 deals in items, drawn from at most 2000 checked. " +
+    "total is null when it is not known. " +
     "If truncated is true you are seeing part of the pipeline — do not total or summarise it as the whole; " +
     "add a filter and call again.",
 
@@ -61,7 +63,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Get the recent message history for a GoHighLevel contact — includes emails, SMS, calls, and other communications. " +
     "A contact's SMS and email are separate threads in GHL, so this merges the 3 most recently active threads into one " +
     "timeline, newest message first, each message tagged with its conversationId. " +
-    "The response reports conversationCount and truncated: true when the contact has more threads than were merged. " +
+    "The response reports conversationCount and truncated: true when the contact has more threads than were merged, and " +
+    "moreMessages: true when those threads hold older messages than the ones returned. " +
     "Use this to understand the last time you spoke with someone, what was discussed, and what channel was used. " +
     "Essential context before drafting a follow-up. Requires a contact ID.",
 
@@ -90,13 +93,12 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "Search GoHighLevel tasks across all contacts with filters. " +
     "Use this to build daily / weekly follow-up views — pass completed: false to see open tasks, " +
     "filter by assignedTo (a GHL user ID or 'me'), and optionally by a single contactId or free-text query. " +
-    "dueDateFrom / dueDateTo (ISO 8601 with timezone) scope to a due-date window — note that GHL itself " +
-    "doesn't filter by due date server-side, so this is applied client-side after the GHL fetch: " +
-    "if you use a date window, increase limit accordingly so you don't miss matches buried past the first page. " +
+    "dueDateFrom / dueDateTo (ISO 8601 with timezone) scope to a due-date window — with a window, " +
+    "up to 2000 tasks are checked and truncated says if any were left unchecked. " +
     "Returns { items, returned, total, truncated }; each task in items has id, title, body, dueDate, completed, " +
     "assignedTo and contactId. If truncated is true the list is partial — narrow the filters rather than " +
     "treating it as every open task. " +
-    "limit defaults to GHL's default (25), max 100. Use skip for pagination — fetch additional pages of GHL results.",
+    "limit defaults to GHL's default (25), max 100. Use skip to page through the matches. total is null when it is not known.",
 
   list_tasks:
     "List all tasks attached to a single GoHighLevel contact. " +
@@ -145,6 +147,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   update_contact:
     "Update an existing GoHighLevel contact's details. " +
     "This modifies existing data — only the fields you provide will be changed; omitted fields are left as-is. " +
+    "tags REPLACES the contact's entire tag list, so any tag you leave out is removed: to add tags use add_tag, and " +
+    "only pass tags here when the person asked to replace or remove them, starting from get_contact's current list. " +
     "Use this to correct information, add a phone number, update a company name, or assign the contact to a user " +
     "(assignedTo: a GHL user ID or 'me'). " +
     "customFields takes [{ id, field_value }] — get the field IDs from a get_contact call on any contact that has them set. " +
@@ -228,7 +232,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "post to a different time. Takes a post ID from a post_to_* tool or list_social_posts. " +
     "scheduleDate must be an ISO 8601 timestamp with a timezone offset AND must be in the future. " +
     "This is the only way to schedule — the post_to_* tools deliberately take no date, so the " +
-    "normal flow is: create the post as a draft, review it, then schedule it.",
+    "normal flow is: create the post as a draft, review it, then schedule it. " +
+    "Returns the post as read back afterwards; if it carries a warning, tell the person and do not retry blindly.",
 
   list_social_posts:
     "List social posts in the GoHighLevel Social Planner — the content queue. " +
@@ -251,7 +256,8 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
     "This modifies existing data — the values you provide replace what is there. " +
     "Works on draft and scheduled posts; published posts cannot be edited through the API. " +
     "To change WHEN a post goes out, use schedule_social_post — this tool does not touch the " +
-    "schedule. Requires a post ID from list_social_posts.",
+    "schedule. Returns the post as read back afterwards; if it carries a warning, tell the person and do not " +
+    "retry blindly. Requires a post ID from list_social_posts.",
 
   delete_social_post:
     "Delete a social post from the GoHighLevel Social Planner. This cannot be undone. " +

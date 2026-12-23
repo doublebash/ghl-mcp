@@ -112,6 +112,7 @@ describe("getConversationHistory", () => {
       conversationIds: [],
       conversationCount: 0,
       truncated: false,
+      moreMessages: false,
       messages: [],
     });
     expect(stub.calls.length).toBe(1);
@@ -125,5 +126,28 @@ describe("getConversationHistory", () => {
 
     const result = await getConversationHistory(TEST_ENV, "c1", 20);
     expect(result.conversationIds).toEqual(["real"]);
+  });
+});
+
+// The shape the live API uses, which the published spec does not show.
+describe("nested message replies", () => {
+  it("reads messages.messages and reports that older ones exist", async () => {
+    stub = stubGhl({
+      "/conversations/search": { conversations: [{ id: "sms" }] },
+      "/conversations/sms/messages": {
+        messages: { lastMessageId: "m1", nextPage: true, messages: [{ id: "m1", body: "hi" }] },
+      },
+    });
+    const result = await getConversationHistory(TEST_ENV, "c1", 20);
+    expect(result.messages).toEqual([{ id: "m1", body: "hi", conversationId: "sms" }]);
+    expect(result.moreMessages).toBe(true);
+  });
+
+  it("gives a clear error for a shape it does not know", async () => {
+    stub = stubGhl({
+      "/conversations/search": { conversations: [{ id: "sms" }] },
+      "/conversations/sms/messages": { messages: { messages: "nope" } },
+    });
+    await expect(getConversationHistory(TEST_ENV, "c1", 20)).rejects.toMatchObject({ status: 502 });
   });
 });

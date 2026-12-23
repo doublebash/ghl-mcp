@@ -1,15 +1,20 @@
-import type { OpportunityStatus } from "../constants.js";
+import {
+  GHL_MAX_PAGE_SIZE,
+  SCAN_MAX_ITEMS,
+  SCAN_MAX_PAGES,
+  type OpportunityStatus,
+} from "../constants.js";
 import type { GHLApiEnv } from "../env.js";
 import { ToolError } from "@bashco/mcp-toolkit";
 import { ghlFetch } from "./client.js";
-import { fetchAllPages } from "./pagination.js";
+import { scanPages, type ScanPage, type ScanResult } from "./pagination.js";
 import { buildPath } from "./path.js";
 import type { Opportunity, Pipeline } from "./types.js";
 
 export interface OpportunityFilters {
   pipelineId?: string;
   stageId?: string;
-  status?: OpportunityStatus;
+  status?: OpportunityStatus | "all";
   assignedTo?: string;
   minValue?: number;
   maxValue?: number;
@@ -34,8 +39,8 @@ async function fetchOpportunityPage(
   env: GHLApiEnv,
   filters: OpportunityFilters,
   page: number,
-): Promise<{ items: Opportunity[]; hasMore: boolean }> {
-  const data = await ghlFetch<{ opportunities?: Opportunity[]; meta?: { nextPageUrl?: string | null } }>(
+): Promise<ScanPage<Opportunity>> {
+  const data = await ghlFetch<{ opportunities?: Opportunity[]; meta?: { total?: number; nextPageUrl?: string | null } }>(
     env,
     {
       method: "GET",
@@ -44,24 +49,32 @@ async function fetchOpportunityPage(
         location_id: env.GHL_LOCATION_ID,
         ...(filters.pipelineId !== undefined ? { pipeline_id: filters.pipelineId } : {}),
         ...(filters.stageId !== undefined ? { pipeline_stage_id: filters.stageId } : {}),
-        ...(filters.status !== undefined ? { status: filters.status } : {}),
+        // Always sent: GHL does not document what leaving it out means.
+        status: filters.status ?? "open",
         ...(filters.assignedTo !== undefined ? { assigned_to: filters.assignedTo } : {}),
+        limit: GHL_MAX_PAGE_SIZE,
         page,
       },
     },
   );
-  const items = data?.opportunities ?? [];
-  const nextUrl = data?.meta?.nextPageUrl ?? null;
-  return { items, hasMore: items.length > 0 && nextUrl !== null };
+  return {
+    items: data?.opportunities ?? [],
+    last: (data?.meta?.nextPageUrl ?? null) === null,
+    total: typeof data?.meta?.total === "number" ? data.meta.total : undefined,
+  };
 }
 
 export async function getOpportunities(
   env: GHLApiEnv,
   filters: OpportunityFilters = {},
-): Promise<Opportunity[]> {
-  const all = await fetchAllPages<Opportunity>((page) => fetchOpportunityPage(env, filters, page));
+): Promise<ScanResult<Opportunity>> {
+  const scan = await scanPages<Opportunity>((page) => fetchOpportunityPage(env, filters, page), {
+    keyOf: (o) => o.id,
+    maxItems: SCAN_MAX_ITEMS,
+    maxPages: SCAN_MAX_PAGES,
+  });
 
-  let results = all;
+  let results = scan.items;
   if (filters.minValue !== undefined) {
     const min = filters.minValue;
     results = results.filter((o) => (o.monetaryValue ?? 0) >= min);
@@ -83,7 +96,16 @@ export async function getOpportunities(
     });
   }
 
-  return results;
+  // GHL's total counts deals before the filters above, so it only holds without them.
+  const filteredHere =
+    filters.minValue !== undefined ||
+    filters.maxValue !== undefined ||
+    filters.staleDays !== undefined;
+  return {
+    items: results,
+    complete: scan.complete,
+    ...(!filteredHere && !scan.complete && scan.total !== undefined ? { total: scan.total } : {}),
+  };
 }
 
 export async function getOpportunity(env: GHLApiEnv, opportunityId: string): Promise<Opportunity> {

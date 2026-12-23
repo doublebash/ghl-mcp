@@ -23,6 +23,7 @@ export interface ContactSummary {
   phone?: string;
   companyName?: string;
   tags?: string[];
+  [key: string]: unknown;
 }
 
 export interface Note {

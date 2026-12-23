@@ -346,6 +346,24 @@ describe("listPosts", () => {
   });
 });
 
+describe("listPosts by platform", () => {
+  it("looks through every page, not just the first", async () => {
+    const queue = Array.from({ length: 120 }, (_, i) => ({
+      _id: `p${i}`,
+      accountIds: [i >= 110 ? YT_ID : FB_ID],
+    }));
+    stub = stubGhl({
+      [`POST ${LIST_PATH}`]: (call) => {
+        const { skip, limit } = call.body as { skip: string; limit: string };
+        return { results: { posts: queue.slice(+skip, +skip + +limit), count: 120 } };
+      },
+    });
+    const result = await listPosts(realEnv, { platform: "youtube", limit: 3 });
+    expect(result.posts.map((p) => p.id)).toEqual(["p110", "p111", "p112"]);
+    expect(result).toMatchObject({ total: 10, complete: false });
+  });
+});
+
 describe("getPost", () => {
   it("returns the post", async () => {
     stub = stubGhl({ [`GET ${ONE_POST_PATH}`]: { results: { post: { _id: POST_ID, summary: "hi" } } } });
@@ -364,32 +382,100 @@ describe("getPost", () => {
   });
 });
 
-describe("updatePost", () => {
-  it("sends only the fields provided, and never touches the schedule", async () => {
-    stub = stubGhl({ [`PUT ${ONE_POST_PATH}`]: { results: { post: { _id: POST_ID, summary: "new" } } } });
-    await updatePost(realEnv, POST_ID, { summary: "new" });
+const GHL_UPDATED = { success: true, statusCode: 200, message: "Updated Post" };
 
-    const call = stub.only();
-    expect(call.method).toBe("PUT");
-    const body = call.body as Record<string, unknown>;
-    expect(body.summary).toBe("new");
-    expect("media" in body).toBe(false);
-    expect("scheduleDate" in body).toBe(false);
-    expect("status" in body).toBe(false);
+/** A post that changes the way GHL's does: the PUT reply carries no post. */
+function livePost(post: Record<string, unknown>, apply = true) {
+  let current: Record<string, unknown> = { _id: POST_ID, type: "reel", accountIds: [FB_ID], ...post };
+  stub = stubGhl({
+    [`GET ${ONE_POST_PATH}`]: () => ({ results: { post: current } }),
+    [`PUT ${ONE_POST_PATH}`]: (call) => {
+      if (apply) current = { ...current, ...(call.body as Record<string, unknown>) };
+      return GHL_UPDATED;
+    },
+  });
+  return () => stub.calls.find((c) => c.method === "PUT")?.body as Record<string, unknown>;
+}
+
+describe("updatePost", () => {
+  it("succeeds on GHL's real reply and keeps everything it was not asked to change", async () => {
+    const when = daysFromNow(4);
+    const sent = livePost({
+      status: "scheduled",
+      scheduleDate: when,
+      summary: "old",
+      followUpComment: "first",
+      media: [{ url: "https://example.com/a.jpg", type: "image/jpeg", thumbnail: null, extra: 1 }],
+    });
+    const result = await updatePost(realEnv, POST_ID, { summary: "new" });
+
+    expect(result).toMatchObject({ id: POST_ID, summary: "new" });
+    expect(result.warning).toBeUndefined();
+    expect(sent()).toEqual({
+      type: "reel",
+      accountIds: [FB_ID],
+      userId: "user456",
+      summary: "new",
+      followUpComment: "first",
+      media: [{ url: "https://example.com/a.jpg", type: "image/jpeg" }],
+      status: "scheduled",
+      scheduleDate: when,
+    });
+  });
+
+  it("refuses a post that has already gone out, without sending anything", async () => {
+    const sent = livePost({ status: "published" });
+    await expect(updatePost(realEnv, POST_ID, { summary: "x" })).rejects.toMatchObject({ status: 400 });
+    await expect(schedulePost(realEnv, POST_ID, daysFromNow(1))).rejects.toMatchObject({ status: 400 });
+    expect(sent()).toBeUndefined();
+  });
+
+  it("warns when platform settings did not survive the change", async () => {
+    let reads = 0;
+    stub = stubGhl({
+      [`GET ${ONE_POST_PATH}`]: () => ({
+        results: {
+          post: {
+            _id: POST_ID,
+            status: "draft",
+            summary: "new",
+            ...((reads += 1) === 1 ? { youtubePostDetails: { title: "T" } } : {}),
+          },
+        },
+      }),
+      [`PUT ${ONE_POST_PATH}`]: GHL_UPDATED,
+    });
+    const result = await updatePost(realEnv, POST_ID, { summary: "new" });
+    expect(result.warning).toContain("youtubePostDetails was lost");
   });
 });
 
 describe("schedulePost", () => {
   it("sets status and scheduleDate together", async () => {
-    stub = stubGhl({
-      [`PUT ${ONE_POST_PATH}`]: { results: { post: { _id: POST_ID, status: "scheduled" } } },
-    });
+    const sent = livePost({ status: "draft", summary: "hi" });
     const when = daysFromNow(2);
-    await schedulePost(realEnv, POST_ID, when);
+    const result = await schedulePost(realEnv, POST_ID, when);
 
-    const body = stub.only().body as Record<string, unknown>;
-    expect(body.status).toBe("scheduled");
-    expect(body.scheduleDate).toBe(when);
+    expect(sent()).toMatchObject({ status: "scheduled", scheduleDate: when, summary: "hi" });
+    expect(result.warning).toBeUndefined();
+  });
+
+  it("warns when GHL says yes but the post is still a draft", async () => {
+    livePost({ status: "draft" }, false);
+    expect((await schedulePost(realEnv, POST_ID, daysFromNow(2))).warning).toContain("not scheduled");
+  });
+
+  it("does not report failure when only the read-back fails", async () => {
+    let reads = 0;
+    stub = stubGhl({
+      [`GET ${ONE_POST_PATH}`]: () =>
+        (reads += 1) === 1
+          ? { results: { post: { _id: POST_ID, status: "draft" } } }
+          : new Response("{}", { status: 404 }),
+      [`PUT ${ONE_POST_PATH}`]: GHL_UPDATED,
+    });
+    const result = await schedulePost(realEnv, POST_ID, daysFromNow(2));
+    expect(result.warning).toContain("accepted the change");
   });
 });
 
