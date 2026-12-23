@@ -199,7 +199,7 @@ by the operator**:
 |---|---|---|
 | `…_100000000000001_page` | Facebook | numeric Page id with a `_page` suffix |
 | `…_17841000000000002` | Instagram | `17841…` is the Instagram Business account id prefix |
-| `…_0005lhkjde…IbEZ6JSu3Nd_profile` | TikTok | TikTok `open_id` format |
+| `…_0005aaaaaa0000aAaaAa0aAa0aAAAA0AAa0_profile` | TikTok | TikTok `open_id` format |
 | `…_UCaaaaaaaaaaaaaaaaaaaaaa_profile` | YouTube | `UC` prefix is a YouTube channel id |
 | `…_LiPerson1_profile` | LinkedIn | short alphanumeric member id; the only platform left |
 

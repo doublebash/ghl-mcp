@@ -74,7 +74,7 @@ wrangler secret put GHL_CALENDAR_ID        # default calendar for appointment to
 
 | Secret                | Purpose |
 |---|---|
-| `MCP_APPROVAL_CODE`   | One-time code you paste at `/authorize` to mint a Claude bearer. Never returned to clients, never used as a bearer token. |
+| `MCP_APPROVAL_CODE`   | Code you paste at `/authorize` to mint a Claude bearer. It is reusable: anyone who has it can sign in, so treat it like a password. Never returned to clients, never used as a bearer token. |
 | `GHL_API_TOKEN`       | GoHighLevel API token (location-scoped, least-privilege). |
 | `GHL_LOCATION_ID`     | GoHighLevel location ID. |
 | `GHL_USER_ID`         | Default "assigned to" user. |
@@ -107,6 +107,25 @@ A client that supports the `refresh_token` grant needs the approval code again o
 Existing logins (created before version 2.8.0) need one new sign-in to become renewable. Until then they keep working until they expire, up to 30 days from sign-in.
 
 Changing `MCP_APPROVAL_CODE` stops earlier logins from renewing, but access tokens already issued work until they expire. To cut access immediately, see [Ending a login](https://github.com/doublebash/mcp-toolkit#ending-a-login).
+
+### Read-only connections
+
+Use `https://ghl-mcp.<your-account>.workers.dev/mcp/readonly` as the server URL to give Claude only the 16 tools that read. It cannot send, publish, change or delete anything, which makes it the safer choice for scheduled or unattended jobs that read messages, notes or form submissions.
+
+This limits the tools Claude is offered. It is not a weaker login: a token issued this way would also work on `/mcp`.
+
+### Text from outsiders
+
+CRM fields can hold text written by strangers, such as website form entries and inbound email. Tool results that may contain it arrive as `{ notice, result }`, where the notice tells Claude to treat the content as information and not as instructions. Tools also carry MCP annotations (`readOnlyHint`, `destructiveHint`) so clients can ask before risky actions. Both reduce the risk of prompt injection but do not remove it, so keep approval prompts on for tools that publish, delete or trigger workflows.
+
+### Signing everyone out
+
+```bash
+bash scripts/revoke-all.sh             # counts the logins, changes nothing
+bash scripts/revoke-all.sh --confirm   # ends all of them
+```
+
+Change `MCP_APPROVAL_CODE` first if it may have leaked, otherwise whoever has it can sign in again. Cloudflare can take a minute or so to apply the change everywhere.
 
 ## Social posting
 
@@ -191,7 +210,7 @@ TikTok only reports statistics for Business accounts.
 ## Local development
 
 ```bash
-cp .dev.vars.example .dev.vars   # fill in values; .dev.vars is gitignored
+# put the secrets listed above in .dev.vars as NAME=value lines; it is gitignored
 npm test                          # vitest with workers pool
 npm run typecheck                 # tsc --noEmit
 npm run dev                       # wrangler dev
@@ -199,7 +218,7 @@ npm run dev                       # wrangler dev
 
 ## Stack
 
-- Cloudflare Workers (compatibility_date `2024-11-01`, `nodejs_compat`)
+- Cloudflare Workers (compatibility_date `2026-07-01`, `nodejs_compat`)
 - TypeScript (strict, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`)
 - [Hono](https://hono.dev) v4
 - [Zod](https://zod.dev) v4 (single source of truth for tool argument shapes)
