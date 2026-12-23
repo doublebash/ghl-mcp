@@ -238,7 +238,7 @@ Raw access and refresh tokens are never stored — only their SHA-256 hash. Comp
 
 ## Continuous deployment
 
-`.github/workflows/deploy.yml` runs `typecheck` + `test` on every push to `main`, then deploys to Cloudflare. To enable on your fork, set two repository secrets:
+`.github/workflows/deploy.yml` runs `typecheck` + `test` on every pull request and every push to `main`. Only `main` deploys to Cloudflare. To enable on your fork, set two repository secrets:
 
 - `CLOUDFLARE_API_TOKEN` — create at [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) (use the "Edit Cloudflare Workers" template)
 - `CLOUDFLARE_ACCOUNT_ID` — find at the bottom-right of your Cloudflare dashboard
